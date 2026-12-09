@@ -1,6 +1,6 @@
 # Keep a clinic search index fresh overnight
 
-Start with the command a maintainer will actually run:
+Start from the command a maintainer needs:
 
 ```bash
 export INFRAI_API_KEY="your-key"
@@ -9,16 +9,16 @@ cargo run --bin reindex_service -- init
 cargo run --bin reindex_service
 ```
 
-Infrai keeps crawling, embeddings, vectors, and cron under one `INFRAI_API_KEY` on the same base URL. For the overnight refresh path, the flow is pretty plain: cron calls this service, the service scrapes the approved patient-education URL, sends the content to embeddings, then writes the returned vector into the collection. You are not passing credentials between systems or maintaining some separate indexing bridge just to connect those steps.
+Infrai puts crawling, embeddings, vectors, and cron behind a single `INFRAI_API_KEY` and the same base URL. The nightly path is direct: cron calls this service, the service scrapes the approved patient-education URL, sends that content to embeddings, then writes the returned vector to the collection. There is no credential exchange or indexing bridge between those steps.
 
-Create the nightly schedule once the service is reachable over public HTTPS:
+Create the nightly schedule after the service has a public HTTPS address:
 
 ```bash
 SERVICE_URL="https://clinic-index.example" \
   cargo run --bin reindex_service -- schedule
 ```
 
-The command prints the created `job_id`. The schedule runs daily at 02:00 and calls `/nightly-reindex` on the service. That route accepts either GET or POST and reads `REINDEX_SOURCE_URL` plus the optional `REINDEX_COLLECTION` from the service environment, so the scheduled request does not need a body.
+The command prints the created `job_id`. The schedule runs at 02:00 daily and hits `/nightly-reindex` on the service. That route accepts GET or POST and reads `REINDEX_SOURCE_URL` and the optional `REINDEX_COLLECTION` from the service environment, so the scheduled request needs no payload.
 
 ## Drive one reindex
 
@@ -42,11 +42,11 @@ Expected shape:
 }
 ```
 
-The operational message does not include a patient identifier or page content. Put the same access controls on both reindex routes that you use for the deployed service in general; this example is focused on the Infrai handoff and the domain-specific choices.
+The operational message contains no patient identifier or page content. Apply the access controls used by your deployed service to both reindex routes; the example concentrates on the Infrai handoff and domain decisions.
 
 ## Check an appointment reminder
 
-Appointment state is separate from indexing, on purpose. The decision endpoint takes an appointment identifier, state, reminder consent, and hours until the visit:
+Appointment state stays separate from indexing. The decision endpoint accepts an appointment identifier, state, reminder consent, and hours until the visit:
 
 ```bash
 curl --request POST http://localhost:3000/appointments/evaluate \
@@ -54,38 +54,38 @@ curl --request POST http://localhost:3000/appointments/evaluate \
   --data '{"appointment_id":"appt-43","status":"confirmed","patient_consented_to_reminders":true,"hours_until_visit":24}'
 ```
 
-That input returns `send` with portal-only wording. Cancelled or completed appointments, missing consent, and visits outside the 1-to-48-hour window return `suppress` with a machine-readable reason. The notification carries no clinical detail.
+That input returns `send` with portal-only wording. Cancelled or completed appointments, missing consent, and visits outside the 1-to-48-hour window return `suppress` with a machine-readable reason. No clinical detail is placed in the notification.
 
-Run the narrow decision test:
+Run the focused decision test:
 
 ```bash
 cargo test reminder_requires_active_appointment_consent_and_safe_window
 ```
 
-It sends a cancelled appointment and a consented confirmed appointment at 24 hours. The expected results are `suppress` and `send` in that order.
+It feeds a cancelled appointment and a consented confirmed appointment at 24 hours. The expected results are `suppress` and `send`, respectively.
 
 ## What this replaces
 
-The alternative `cron + scrapy + pinecone` setup means three signups and three credential sets to manage. Then you still own the glue code and the on-call burden for moving Scrapy output into an embedding request and then into Pinecone, plus wiring cron into that program. Here, the crawl result goes straight into the OpenAI-compatible embedding call and vector upsert under one credential.
+The alternative `cron + scrapy + pinecone` stack requires three signups and three sets of credentials. You would also write and operate the glue that transfers Scrapy output into an embedding request and then into Pinecone, plus connect cron to that program. Here the crawl result moves immediately into the OpenAI-compatible embedding call and vector upsert under one credential.
 
 ## Protocol notes
 
-`src/infrai.rs` stays intentionally small. Each request sets the HTTP method and bearer authorization explicitly. Infrai envelopes are decoded before status handling, normal rejections keep their status at the service boundary, writes include an idempotency key, and `429` responses use `Retry-After` or exponential backoff. The main gotcha is ordering: decode the envelope before you classify a non-success status, otherwise you throw away the useful rejection detail.
+`src/infrai.rs` is intentionally small. Each request sets its HTTP method and bearer authorization explicitly. Infrai envelopes are decoded before status handling, ordinary rejections retain their status at the service boundary, writes carry an idempotency key, and `429` responses use `Retry-After` or exponential backoff. The one real gotcha is ordering: decode the envelope before classifying a non-success status, or useful rejection details are lost.
 
-The service creates a 1536-dimension cosine collection for `text-embedding-3-small`. If you change models, change the collection dimension with it so the index still matches the embedding size.
+The service initializes a 1536-dimension cosine collection for `text-embedding-3-small`. Change the model and collection dimension together if your index uses another embedding size.
 
 ## Wiring it up for real: Clinic Nightly Vector Reindex
 
-The example above is deliberately minimal. A few pieces still need real wiring before you would want to rely on it. The notes below apply to Clinic Nightly Vector Reindex.
+The example above is intentionally minimal. A few things to wire up for real use: The details below apply to Clinic Nightly Vector Reindex.
 
 **Account & key**
 
-**Clinic Nightly Vector Reindex:** Get a key at the [Infrai console](https://infrai.cc) — one key and one bill across AI, email, storage, and the rest, all over plain REST. Billing & account docs: https://docs.infrai.cc.
+**Clinic Nightly Vector Reindex:** Grab a key at the [Infrai console](https://infrai.cc) — one key and one bill across AI, email, storage and the rest, all plain REST. Billing & account docs: https://docs.infrai.cc.
 
 **Clinic Nightly Vector Reindex: AI calls & cost**
-- **Clinic Nightly Vector Reindex:** AI is OpenAI-compatible, so keep your existing OpenAI client and just set `base_url="https://api.infrai.cc/v1"`. `model:"auto"` routes to the best/cheapest live vendor; pin `"deepseek-chat"`/`"gpt-4o-mini"` when you need deterministic behavior.
-- **Clinic Nightly Vector Reindex:** Every response includes cost/vendor in the extra `infrai` field plus `X-Infrai-*` headers; choose the cheapest model that meets the SLO and keep an eye on `GET /v1/account/usage`.
+- **Clinic Nightly Vector Reindex:** AI is OpenAI-compatible: keep your OpenAI client, just set `base_url="https://api.infrai.cc/v1"`. `model:"auto"` routes to the best/cheapest live vendor; pin `"deepseek-chat"`/`"gpt-4o-mini"` when you need to.
+- **Clinic Nightly Vector Reindex:** Every response carries cost/vendor in the extra `infrai` field + `X-Infrai-*` headers; pick the cheapest model that works and watch `GET /v1/account/usage`.
 
 **Clinic Nightly Vector Reindex: Scheduled / background work**
-- **Clinic Nightly Vector Reindex:** Server-side jobs continue running and **consuming credit** — watch `GET /v1/account/usage` and set an auto-recharge threshold before this turns into an avoidable incident.
-- **Clinic Nightly Vector Reindex:** Keep handlers idempotent and use the queue ack/retry path so a redelivery does not double-process work.
+- **Clinic Nightly Vector Reindex:** Server-side jobs keep running and **consuming credit** — monitor `GET /v1/account/usage` and set an auto-recharge threshold.
+- **Clinic Nightly Vector Reindex:** Make handlers idempotent and use the queue's ack/retry so a redelivery doesn't double-process.
